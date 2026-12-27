@@ -1,0 +1,51 @@
+import assert from 'node:assert/strict';
+import { SharingProvider, createProfile, type TableRegistration } from 'opensharing-typescript';
+import {
+  SharingClient,
+  type Profile,
+  type SharedTable,
+  type Action,
+  type ChangeRow,
+} from 'opensharing-typescript/client';
+import { connectIceberg } from 'opensharing-typescript/iceberg';
+
+const table: TableRegistration = {
+  share: 'demo',
+  schema: 'public',
+  name: 'sales',
+  format: 'delta',
+  location: 'orders',
+};
+const provider = new SharingProvider();
+const server = await provider.listen();
+
+async function collect<T>(values: AsyncIterable<T>): Promise<T[]> {
+  const rows: T[] = [];
+  for await (const item of values) rows.push(item);
+  return rows;
+}
+
+async function read(profile: Profile) {
+  const client = new SharingClient(profile);
+  const shared: SharedTable = await client.getTable(table);
+  if (shared.format?.includes('delta')) {
+    const snapshot = await client.queryTable(table, { version: 0 });
+    const actions: Action[] = await collect(snapshot.actions);
+    const changes: ChangeRow[] = await collect(client.changes(table, { startingVersion: 1 }));
+    return { actions, changes };
+  }
+  const catalog = await connectIceberg(profile, shared.share);
+  const id = { namespace: [shared.schema], name: shared.name };
+  return collect(catalog.scan(id));
+}
+try {
+  provider.createShare('demo');
+  const profile: Profile = createProfile(server.endpoint, provider.createRecipient('reader'));
+  provider.grant('demo', 'reader');
+  const client = new SharingClient(profile);
+  assert.equal((await client.listShares()).items[0]?.name, 'demo');
+  await assert.rejects(read(profile), { status: 404 });
+} finally {
+  await server.close();
+  provider.close();
+}

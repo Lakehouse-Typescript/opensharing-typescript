@@ -1,0 +1,95 @@
+{
+  "name": "opensharing-typescript",
+  "version": "0.1.0",
+  "description": "Share Delta Lake and Apache Iceberg tables with read-only access from Node.js and browsers.",
+  "license": "Apache-2.0",
+  "keywords": [
+    "opensharing",
+    "delta-sharing",
+    "iceberg",
+    "delta-lake",
+    "typescript"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22.15"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./client": {
+      "types": "./dist/client.d.ts",
+      "default": "./dist/client.js"
+    },
+    "./iceberg": {
+      "types": "./dist/iceberg-client.d.ts",
+      "default": "./dist/iceberg-client.js"
+    },
+    "./s3": {
+      "types": "./dist/s3.d.ts",
+      "default": "./dist/s3.js"
+    },
+    "./errors": {
+      "types": "./dist/error-catalog.d.ts",
+      "default": "./dist/error-catalog.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "opensharing": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "examples",
+    "docs",
+    "FEATURES.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.test.json",
+    "test": "npm run build && npm run typecheck && node --test test/*.test.mjs",
+    "example": "npm run build && node examples/orders.mjs",
+    "test:browser": "npm run build && node scripts/browser.mjs",
+    "test:packed": "node scripts/packed.mjs",
+    "format": "prettier --write src test scripts examples package.json",
+    "format:check": "prettier --check src test scripts examples package.json",
+    "prepack": "npm run build",
+    "test:interop": "npm run build && node scripts/interop.mjs",
+    "test:local": "npm run build && node scripts/local-s3.mjs"
+  },
+  "dependencies": {
+    "delta-typescript": ">=0.5.0",
+    "iceberg-typescript": ">=0.10.0"
+  },
+  "devDependencies": {
+    "@types/node": ">=22.15.0",
+    "esbuild": ">=0.24.0",
+    "playwright-core": ">=1.48.0",
+    "prettier": ">=3.0.0",
+    "typescript": ">=5.9.0",
+    "@aws-sdk/client-s3": ">=3.0.0",
+    "@aws-sdk/client-sts": ">=3.0.0",
+    "@aws-sdk/s3-request-presigner": ">=3.0.0"
+  },
+  "peerDependencies": {
+    "@aws-sdk/client-s3": ">=3.0.0",
+    "@aws-sdk/client-sts": ">=3.0.0",
+    "@aws-sdk/s3-request-presigner": ">=3.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@aws-sdk/client-s3": {
+      "optional": true
+    },
+    "@aws-sdk/client-sts": {
+      "optional": true
+    },
+    "@aws-sdk/s3-request-presigner": {
+      "optional": true
+    }
+  }
+}
