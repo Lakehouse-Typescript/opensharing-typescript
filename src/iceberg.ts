@@ -53,26 +53,27 @@ export async function iceberg(ctx: Context) {
   if (route !== 'shares' || !share || ns !== 'namespaces' || path.length > 9) missing('Route');
   const grant = catalog.requireShare(share, recipient);
   if (!name) {
-    const all = catalog.tables(grant.id);
-    const schemas = [...new Set(all.map((row) => row.schema))];
     if (req.method === 'GET' && path.length === 5) {
       const parent = params.get('parent')?.toLowerCase();
-      if (parent && !schemas.includes(parent)) missing('Namespace');
-      const result = page(ctx, parent ? [] : schemas.map((s) => [s]), true);
-      return json(res, { namespaces: result.items, 'next-page-token': result.nextPageToken });
+      if (parent && !catalog.hasSchema(grant.id, parent)) missing('Namespace');
+      const result = page(ctx, (window) => (parent ? [] : catalog.schemas(grant, window)), grant.grantId);
+      return json(res, {
+        namespaces: result.items.map((s) => [s.name]),
+        'next-page-token': result.nextPageToken,
+      });
     }
-    if (!schema || !schemas.includes(schema.toLowerCase())) missing('Namespace');
+    if (!schema || !catalog.hasSchema(grant.id, schema.toLowerCase())) missing('Namespace');
     const namespace = [schema.toLowerCase()];
     if (req.method === 'GET' && path.length === 6) return json(res, { namespace, properties: {} });
     if (tables !== 'tables') missing('Route');
-    const visible = all.filter((row) => row.schema === namespace[0] && row.format === 'iceberg');
     if (req.method === 'GET' && path.length === 7) {
       const result = page(
         ctx,
-        visible.map((row) => ({ namespace, name: row.name })),
-        true,
+        (window) => catalog.tables(grant.id, { ...window, schema: schema.toLowerCase(), format: 'iceberg' }),
+        grant.grantId,
       );
-      return json(res, { identifiers: result.items, 'next-page-token': result.nextPageToken });
+      const identifiers = result.items.map((row) => ({ namespace, name: row.name }));
+      return json(res, { identifiers, 'next-page-token': result.nextPageToken });
     }
     missing('Route');
   }

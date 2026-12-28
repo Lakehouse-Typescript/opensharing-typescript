@@ -148,9 +148,9 @@ export class SharingClient {
     let request: ListOptions = { maxResults: size };
     for (;;) {
       const { items, nextPageToken } = await load(request);
+      if (nextPageToken && seen.has(nextPageToken)) malformed('Repeated page token');
       yield* items;
       if (!nextPageToken) return;
-      if (seen.has(nextPageToken)) malformed('Repeated page token');
       seen.add(nextPageToken);
       request = { maxResults: size, pageToken: nextPageToken };
     }
@@ -208,8 +208,14 @@ export class SharingClient {
   download(file: FileReference, signal?: AbortSignal) {
     return fileBytes(this.#fetch, file, undefined, signal);
   }
-  async *scan(table: TableName, options: DeltaReadOptions = {}) {
-    const { version, timestamp, maxFiles, ...read } = options;
+  scan(table: TableName, options: DeltaReadOptions = {}) {
+    const target = { ...table };
+    const { version, timestamp, maxFiles, columns, where, ...rest } = options;
+    const read = {
+      ...rest,
+      ...(columns !== undefined && { columns: [...columns] }),
+      ...(where !== undefined && { where: typeof where === 'object' ? structuredClone(where) : where }),
+    };
     const query = {
       ...(version !== undefined && { version }),
       ...(timestamp !== undefined && { timestamp }),
@@ -220,11 +226,16 @@ export class SharingClient {
         read.limit >= 0 &&
         read.limit <= 2147483647 && { limitHint: read.limit }),
     };
-    const request = readOptions(maxFiles, read.signal);
-    yield* readDelta(
-      (pageToken) => this.queryTable(table, pageToken ? { ...query, pageToken } : query, request),
+    return readDelta(
+      (pageToken) =>
+        this.queryTable(
+          target,
+          pageToken ? { ...query, pageToken } : query,
+          readOptions(maxFiles, read.signal),
+        ),
       this.#fetch,
       read,
+      version,
     );
   }
   async read(table: TableName, options: DeltaReadOptions = {}) {
@@ -232,12 +243,18 @@ export class SharingClient {
     for await (const row of this.scan(table, options)) rows.push(row);
     return rows;
   }
-  async *changes(table: TableName, bounds: Omit<Changes, 'pageToken'>, signal?: AbortSignal) {
+  changes(table: TableName, bounds: Omit<Changes, 'pageToken'>, signal?: AbortSignal) {
+    const target = { ...table };
     const query = { ...bounds, includeHistoricalMetadata: true, includeHistoricalProtocol: true };
-    const request = readOptions(query.maxFiles, signal);
-    yield* readChanges(
-      (pageToken) => this.queryChanges(table, pageToken ? { ...query, pageToken } : query, request),
+    return readChanges(
+      (pageToken) =>
+        this.queryChanges(
+          target,
+          pageToken ? { ...query, pageToken } : query,
+          readOptions(query.maxFiles, signal),
+        ),
       this.#fetch,
+      query,
       signal,
     );
   }

@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { stringifyIcebergJson } from 'iceberg-typescript/metadata';
-import type { Recipient } from './catalog.js';
+import type { ListWindow, Recipient } from './catalog.js';
 import type { Files } from './files.js';
 import { invalid, isRecord, SharingError, type Page } from './protocol.js';
 
@@ -48,22 +48,30 @@ export function numberParam(params: URLSearchParams, name: string) {
   return Number(text);
 }
 
-export function page<T>(ctx: Context, items: T[], iceberg = false): Page<T> {
+export function page<T extends { name: string; schema?: string }>(
+  ctx: Context,
+  load: (window: ListWindow) => T[],
+  grantId?: string,
+): Page<T> {
   const { params, path, recipient, files } = ctx;
+  const iceberg = path[0] === 'iceberg';
   const size = numberParam(params, iceberg ? 'pageSize' : 'maxResults') ?? 500;
   if (size > 2147483647 || (iceberg && size === 0)) invalid('Invalid page size');
   const token = params.get('pageToken');
-  if (iceberg && token === null) return { items };
-  const scope = JSON.stringify([recipient.keyId, ...path, params.get('parent')]);
+  if (iceberg && token === null) return { items: load({ limit: -1 }) };
+  const scope = JSON.stringify([recipient.keyId, grantId, ...path, params.get('parent')]);
   const cursor = token
-    ? files.tokens.verify<{ scope: string; offset: number }>('page', token)
-    : { scope, offset: 0 };
-  if (cursor.scope !== scope) invalid('Page token belongs to another list');
-  const end = cursor.offset + Math.min(size, 1000);
-  return {
-    items: items.slice(cursor.offset, end),
-    ...(end < items.length && { nextPageToken: files.tokens.sign('page', { scope, offset: end }) }),
-  };
+    ? files.tokens.verify<{ scope: string; after?: ListWindow['after'] }>('page', token)
+    : undefined;
+  if (cursor && cursor.scope !== scope) invalid('Page token belongs to another list');
+  const limit = Math.min(size, 1000);
+  const items = load({ limit: limit + 1, ...(cursor?.after && { after: cursor.after }) });
+  if (items.length <= limit) return { items };
+  items.pop();
+  // A zero-sized page reports availability while preserving the incoming position.
+  const last = items.at(-1);
+  const after = last ? { name: last.name, schema: last.schema } : cursor?.after;
+  return { items, nextPageToken: files.tokens.sign('page', { scope, after }) };
 }
 
 export function respondError(res: ServerResponse, error: unknown, iceberg: boolean) {

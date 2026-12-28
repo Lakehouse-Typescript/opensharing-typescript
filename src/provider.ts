@@ -35,9 +35,14 @@ async function discovery(ctx: Context) {
   const [root, share, schemas, schema, tables, name, action] = path;
   if (root !== 'shares') missing('Route');
   const get = req.method === 'GET';
-  if (get && path.length === 1) return json(res, page(ctx, catalog.shares(recipient)));
+  if (get && path.length === 1)
+    return json(
+      res,
+      page(ctx, (window) => catalog.shares(recipient, window)),
+    );
   if (!share) missing('Share');
-  const { grantId, ...granted } = catalog.requireShare(share, recipient);
+  const grant = catalog.requireShare(share, recipient);
+  const { grantId, ...granted } = grant;
   if (get && path.length === 2) return json(res, { share: granted });
   if (schemas === 'schemas' && schema && tables === 'tables' && name) {
     const table = catalog.table(granted.id, schema, name);
@@ -47,18 +52,26 @@ async function discovery(ctx: Context) {
     if (table.format !== 'delta' || !operation || (!legacyVersion && path.length !== 7)) missing('Route');
     return delta(ctx, { recipient, table, grantId }, operation);
   }
-  const all = catalog.tables(granted.id);
-  if (get && schemas === 'all-tables' && path.length === 3) return json(res, page(ctx, all.map(describe)));
+  if (get && schemas === 'all-tables' && path.length === 3)
+    return json(
+      res,
+      page(ctx, (window) => catalog.tables(granted.id, window).map(describe), grantId),
+    );
   if (schemas !== 'schemas') missing('Route');
   if (get && path.length === 3) {
-    const list = [...new Set(all.map((t) => t.schema))].map((name) => ({ share: granted.name, name }));
-    return json(res, page(ctx, list));
+    return json(
+      res,
+      page(ctx, (window) => catalog.schemas(grant, window), grantId),
+    );
   }
   if (!schema || tables !== 'tables') missing('Route');
   const key = objectName(schema, 'schema');
-  const subset = all.filter((t) => t.schema === key);
-  if (!subset.length) missing('Schema');
-  if (get && path.length === 5) return json(res, page(ctx, subset.map(describe)));
+  if (!catalog.hasSchema(granted.id, key)) missing('Schema');
+  if (get && path.length === 5)
+    return json(
+      res,
+      page(ctx, (window) => catalog.tables(granted.id, { ...window, schema: key }).map(describe), grantId),
+    );
   missing('Route');
 }
 

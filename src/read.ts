@@ -1,6 +1,14 @@
 import { openTable, type BrowserReadOptions, type DeltaStorage, type Row } from 'delta-typescript/browser';
 import { stringifyIcebergJson } from 'iceberg-typescript';
-import { isRecord, type Action, type Query, type QueryResult, type Snapshot } from './protocol.js';
+import {
+  invalid,
+  isRecord,
+  type Action,
+  type Changes,
+  type Query,
+  type QueryResult,
+  type Snapshot,
+} from './protocol.js';
 import { fileBytes, malformed, type FileReference } from './transport.js';
 
 export type DeltaReadOptions = Snapshot &
@@ -44,6 +52,8 @@ function unpack(action: Action): DataFile | undefined {
   const { version, timestamp } = file;
   if ('deltaSingleAction' in file) {
     const single = file.deltaSingleAction;
+    if (!isRecord(single) || [single.add, single.remove, single.cdc].filter(Boolean).length !== 1)
+      malformed('Expected a single Delta file action');
     const kind = single.add ? 'add' : single.remove ? 'remove' : 'cdc';
     const data = single[kind];
     if (!data || typeof data.path !== 'string') malformed('Missing Delta file action');
@@ -150,7 +160,13 @@ function sameHeader(a: Action, b: Action): boolean {
 
 // Every response repeats the initial protocol and metadata. Only forward them once,
 // so that a later page cannot undo schema evolution in the middle of a change feed.
-async function* fileActions(load: LoadPage, signal?: AbortSignal): AsyncGenerator<Action> {
+async function* fileActions(
+  load: LoadPage,
+  signal?: AbortSignal,
+  expectedVersion?: number,
+): AsyncGenerator<{ action: Action; version: number }> {
+  if (expectedVersion !== undefined && (!Number.isSafeInteger(expectedVersion) || expectedVersion < 0))
+    invalid('Expected a nonnegative Delta version');
   let token: string | undefined;
   const headers: Action[] = [];
   let initial: Pick<QueryResult, 'version' | 'format'> | undefined;
@@ -164,6 +180,12 @@ async function* fileActions(load: LoadPage, signal?: AbortSignal): AsyncGenerato
     for await (const action of page.actions) {
       signal?.throwIfAborted();
       if (index < 2) {
+        if (expectedVersion !== undefined && page.version !== expectedVersion)
+          malformed('Delta response does not match the requested version');
+        const header =
+          'protocol' in action ? action.protocol : 'metaData' in action ? action.metaData : undefined;
+        if (header?.version !== undefined && header.version !== page.version)
+          malformed('Delta header does not match the response version');
         if (
           initial.version !== page.version ||
           initial.format !== page.format ||
@@ -174,21 +196,26 @@ async function* fileActions(load: LoadPage, signal?: AbortSignal): AsyncGenerato
         if (token) continue;
       }
       if ('endStreamAction' in action) next = action.endStreamAction.nextPageToken;
-      else yield action;
+      else yield { action, version: page.version };
     }
     if (next && seen.has(next)) malformed('Repeated file page token');
     if (next) seen.add(next);
     // Flush only after validating the full page, including a legacy response without an end marker.
-    yield { endStreamAction: next ? { nextPageToken: next } : {} };
+    yield { action: { endStreamAction: next ? { nextPageToken: next } : {} }, version: page.version };
     token = next;
   } while (token);
 }
 
-export async function* readDelta(load: LoadPage, fetcher: typeof fetch, options: BrowserReadOptions) {
+export async function* readDelta(
+  load: LoadPage,
+  fetcher: typeof fetch,
+  options: BrowserReadOptions,
+  version?: number,
+) {
   let remaining = options.limit;
   let protocol: Record<string, unknown> | undefined, metadata: Record<string, unknown> | undefined;
   let log: SnapshotLog | undefined;
-  for await (const action of fileActions(load, options.signal)) {
+  for await (const { action, version: snapshot } of fileActions(load, options.signal, version)) {
     if ('protocol' in action && !protocol) {
       protocol = action.protocol;
       continue;
@@ -202,6 +229,8 @@ export async function* readDelta(load: LoadPage, fetcher: typeof fetch, options:
     if (!('endStreamAction' in action)) {
       const file = unpack(action);
       if (!file || file.kind !== 'add') malformed('Unexpected snapshot action');
+      if (file.version !== undefined && file.version !== snapshot)
+        malformed('Unexpected file version in Delta snapshot');
       log.add(file);
       continue;
     }
@@ -221,25 +250,94 @@ export async function* readDelta(load: LoadPage, fetcher: typeof fetch, options:
   }
 }
 
-export async function* readChanges(
-  load: LoadPage,
-  fetcher: typeof fetch,
-  signal?: AbortSignal,
-): AsyncGenerator<ChangeRow> {
+type ChangeFile = DataFile & { version: number; timestamp: number };
+type HistoryEntry = { version: number } & (
+  { protocol: Record<string, unknown> } | { metadata: Record<string, unknown> } | { file: ChangeFile }
+);
+
+function tableId(metadata: Record<string, unknown>) {
+  const raw = metadata.deltaMetadata ?? metadata;
+  return isRecord(raw) ? raw.id : undefined;
+}
+
+// Delta Sharing permits unordered actions. Order one page of references, then
+// open each file with the protocol and schema in effect at its commit.
+async function* orderedChanges(load: LoadPage, bounds: Changes, signal?: AbortSignal) {
+  const startTime = bounds.startingTimestamp === undefined ? -Infinity : Date.parse(bounds.startingTimestamp);
+  const endTime = bounds.endingTimestamp === undefined ? Infinity : Date.parse(bounds.endingTimestamp);
+  if (Number.isNaN(startTime) || Number.isNaN(endTime) || startTime > endTime)
+    invalid('Expected a valid change timestamp range');
+  let previous = bounds.startingVersion ?? 0;
+  const end = bounds.endingVersion ?? Infinity;
+  if (bounds.endingVersion !== undefined && (!Number.isSafeInteger(end) || end < previous))
+    invalid('Expected a valid change version range');
+  const page: HistoryEntry[] = [];
   let protocol: Record<string, unknown> | undefined, metadata: Record<string, unknown> | undefined;
-  for await (const action of fileActions(load, signal)) {
-    if ('protocol' in action) {
+  let delivered: number | undefined;
+  for await (const { action, version: start } of fileActions(load, signal, bounds.startingVersion)) {
+    if ('protocol' in action && !protocol) {
+      if (start > end) malformed('Change feed starts after the requested end');
+      previous = start;
       protocol = action.protocol;
       continue;
     }
-    if ('metaData' in action) {
+    if ('metaData' in action && !metadata) {
       metadata = action.metaData;
       continue;
     }
+    if (!protocol || !metadata) malformed('Incomplete change metadata');
+    if ('endStreamAction' in action) {
+      page.sort((a, b) => a.version - b.version || Number('file' in a) - Number('file' in b));
+      for (const entry of page) {
+        signal?.throwIfAborted();
+        previous = entry.version;
+        if ('protocol' in entry) protocol = entry.protocol;
+        else if ('metadata' in entry) metadata = entry.metadata;
+        else {
+          delivered = entry.version;
+          yield { file: entry.file, protocol, metadata };
+        }
+      }
+      page.length = 0;
+      continue;
+    }
     const file = unpack(action);
-    if (!file) continue;
-    if (!protocol || !metadata || file.version === undefined || file.timestamp === undefined)
-      malformed('Incomplete change metadata');
+    const version =
+      'protocol' in action
+        ? action.protocol.version
+        : 'metaData' in action
+          ? action.metaData.version
+          : file?.version;
+    if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < previous || version > end)
+      malformed('Invalid or out-of-range change version');
+    if (!file && version === delivered) malformed('Change history arrived after its files');
+    if ('metaData' in action && tableId(action.metaData) !== tableId(metadata))
+      malformed('Delta table identity changed in history');
+    if ('protocol' in action) page.push({ version, protocol: action.protocol });
+    else if ('metaData' in action) page.push({ version, metadata: action.metaData });
+    else {
+      const timestamp = file?.timestamp;
+      if (
+        !file ||
+        typeof timestamp !== 'number' ||
+        !Number.isSafeInteger(timestamp) ||
+        Math.abs(timestamp) > 8_640_000_000_000_000 ||
+        timestamp < startTime ||
+        timestamp > endTime
+      )
+        malformed('Invalid or out-of-range change timestamp');
+      page.push({ version, file: { ...file, version, timestamp } });
+    }
+  }
+}
+
+export async function* readChanges(
+  load: LoadPage,
+  fetcher: typeof fetch,
+  bounds: Changes,
+  signal?: AbortSignal,
+): AsyncGenerator<ChangeRow> {
+  for await (const { file, protocol, metadata } of orderedChanges(load, bounds, signal)) {
     const log = new SnapshotLog(protocol, metadata, fetcher, file.kind === 'cdc');
     log.add(file);
     const table = await openTable(log);

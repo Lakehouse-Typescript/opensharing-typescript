@@ -61,6 +61,20 @@ export async function reports(profile: string) {
 
 `client.read(orders)` collects a Delta snapshot in memory. `client.scan` yields rows as the reader decodes the files. The low-level `queryTable` and `queryChanges` methods expose an async iterable of protocol actions and signed file URLs.
 
+### Discover tables as the catalog changes
+
+`client.tables('store', undefined, 100)` walks every schema in pages of up to
+100 tables. For one schema, use `client.tables('store', 'sales', 100)`.
+The provider orders tables by schema and name. Each page starts after the
+last pair returned, even when someone removes an earlier registration.
+New names ahead of the cursor can appear during the walk. Start a fresh scan
+to collect additions that sort before the cursor.
+
+For manual paging, pass the `nextPageToken` from `listAllTables` as the next
+call's `pageToken`. Reuse the same list and recipient. Start a fresh scan
+after a provider restart or a new grant. The same ordering rules apply to
+share and schema names and to paged Iceberg REST discovery.
+
 ### Page through a Delta snapshot
 
 Set `maxFiles` to control how many data files the provider signs per snapshot request.
@@ -79,7 +93,9 @@ for await (const order of client.scan(orders, {
 ```
 
 This scan requests up to 100 files at a time and yields up to 250 matching orders
-across all pages. Breaking out of the loop also stops page requests.
+across all pages. The iterator saves the table name, columns and structured filter
+when you call `scan`. Page requests begin with the first iteration. Breaking out
+of the loop also stops page requests.
 
 For manual paging, start with `client.queryTable(orders, { maxFiles: 100 })`.
 Consume `response.actions` through the final `endStreamAction`. When it carries a
@@ -104,9 +120,12 @@ if (end > lastAppliedVersion) {
 }
 ```
 
-`changes` follows pages in commit order. Each request returns up to 100 files
-in this example. A single commit can span pages. Save the checkpoint after the
-iterator finishes so every change in the final commit reaches your destination.
+`changes` saves the selected table and bounds when you create the iterator.
+It checks each page against those bounds and orders the file references and
+schema changes by commit before reading rows. Set `maxFiles` to bound the
+references held for each page. This example requests up to 100 files at a time.
+A single commit can span pages. Save the checkpoint after the iterator
+finishes so every change in the final commit reaches your destination.
 With an open upper bound, the first request fixes the final version for the scan.
 
 For manual paging with `queryChanges`, repeat the original bounds and history

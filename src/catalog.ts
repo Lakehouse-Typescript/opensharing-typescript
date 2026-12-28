@@ -43,6 +43,10 @@ export interface Grant extends Share {
   id: string;
   grantId: string;
 }
+export interface ListWindow {
+  after?: { name: string; schema?: string };
+  limit: number;
+}
 
 function digest(token: string) {
   return createHash('sha256').update(token).digest('hex');
@@ -130,13 +134,15 @@ export class Catalog {
     if (!this.#db.prepare('DELETE FROM shares WHERE name=?').run(objectName(name, 'share')).changes)
       missing('Share');
   }
-  shares(recipient?: Recipient): Share[] {
+  shares(recipient?: Recipient, { after, limit }: ListWindow = { limit: -1 }): Share[] {
     const rows = recipient
       ? this.#db
           .prepare(
-            'SELECT s.* FROM shares s JOIN grants g ON g.shareId=s.id WHERE recipient=? ORDER BY s.name',
+            `SELECT s.* FROM shares s WHERE s.name>? AND EXISTS
+              (SELECT 1 FROM grants g WHERE g.shareId=s.id AND g.recipient=?)
+              ORDER BY s.name LIMIT ?`,
           )
-          .all(recipient.name)
+          .all(after?.name ?? '', recipient.name, limit)
       : this.#db.prepare('SELECT * FROM shares ORDER BY name').all();
     return rows.map(shareFrom);
   }
@@ -272,13 +278,35 @@ export class Catalog {
     if (!row) missing('Table');
     return row as unknown as TableRecord;
   }
-  tables(shareId: string): TableRecord[] {
+  hasSchema(shareId: string, schema: string) {
+    return !!this.#db
+      .prepare('SELECT 1 FROM tables WHERE shareId=? AND schema=? LIMIT 1')
+      .get(shareId, schema);
+  }
+  schemas(share: Grant, { after, limit }: ListWindow) {
+    return this.#db
+      .prepare('SELECT DISTINCT schema FROM tables WHERE shareId=? AND schema>? ORDER BY schema LIMIT ?')
+      .all(share.id, after?.name ?? '', limit)
+      .map(({ schema }) => ({ share: share.name, name: String(schema) }));
+  }
+  tables(
+    shareId: string,
+    { after, limit, schema, format }: ListWindow & { schema?: string; format?: TableFormat } = { limit: -1 },
+  ): TableRecord[] {
+    // Match the (shareId, schema, name) index and keep ordering in SQLite for Unicode names.
+    const range = schema === undefined ? '(t.schema,t.name)>(?,?)' : 't.schema=? AND t.name>?';
     return this.#db
       .prepare(
         `SELECT t.*,s.name AS share FROM tables t JOIN shares s ON s.id=t.shareId
-      WHERE t.shareId=? ORDER BY schema,t.name`,
+      WHERE t.shareId=? AND ${range} ${format ? 'AND t.format=?' : ''} ORDER BY t.schema,t.name LIMIT ?`,
       )
-      .all(shareId) as unknown as TableRecord[];
+      .all(
+        shareId,
+        schema ?? after?.schema ?? '',
+        after?.name ?? '',
+        ...(format ? [format] : []),
+        limit,
+      ) as unknown as TableRecord[];
   }
   // Every delegated read checks the original grant, credential generation and table registration.
   active(keyId: string, grantId: string, tableId: string): TableRecord {
