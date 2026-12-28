@@ -1,4 +1,12 @@
-import { activeProfile, check, fileBytes, malformed, result, tableVersion } from './transport.js';
+import {
+  activeProfile,
+  check,
+  fileBytes,
+  malformed,
+  result,
+  tableVersion,
+  type FileReference,
+} from './transport.js';
 import {
   invalid,
   isRecord,
@@ -12,7 +20,6 @@ import {
   type QueryOptions,
   type Schema,
   type Share,
-  type SharedFile,
   type SharedTable,
   type Snapshot,
   type TableName,
@@ -20,6 +27,7 @@ import {
 import { readDelta, readChanges, readerFeatures, type DeltaReadOptions } from './read.js';
 
 export { SharingError, createProfile, parseProfile } from './protocol.js';
+export type { FileReference } from './transport.js';
 export type {
   Action,
   Changes,
@@ -63,6 +71,17 @@ function suffix(options: object) {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(options)) if (value !== undefined) params.set(key, String(value));
   return params.size ? '?' + params.toString() : '';
+}
+
+function readOptions(maxFiles?: number, signal?: AbortSignal): QueryOptions {
+  if (maxFiles !== undefined && (!Number.isSafeInteger(maxFiles) || maxFiles < 1 || maxFiles > 2147483647))
+    invalid('Use a positive 32-bit integer for maxFiles');
+  return {
+    responseFormat: 'delta',
+    readerFeatures,
+    includeEndStreamAction: true,
+    ...(signal && { signal }),
+  };
 }
 
 export class SharingClient {
@@ -186,34 +205,40 @@ export class SharingClient {
   queryChanges(table: TableName, bounds: Changes, options: QueryOptions = {}) {
     return this.#actions(tablePath(table) + '/changes' + suffix(bounds), options);
   }
-  download(file: Pick<SharedFile, 'url'>, signal?: AbortSignal) {
-    return fileBytes(this.#fetch, file.url, undefined, signal);
+  download(file: FileReference, signal?: AbortSignal) {
+    return fileBytes(this.#fetch, file, undefined, signal);
   }
   async *scan(table: TableName, options: DeltaReadOptions = {}) {
-    const { version, timestamp, ...read } = options;
+    const { version, timestamp, maxFiles, ...read } = options;
     const query = {
       ...(version !== undefined && { version }),
       ...(timestamp !== undefined && { timestamp }),
+      ...(maxFiles !== undefined && { maxFiles }),
+      ...(read.where === undefined &&
+        read.limit !== undefined &&
+        Number.isInteger(read.limit) &&
+        read.limit >= 0 &&
+        read.limit <= 2147483647 && { limitHint: read.limit }),
     };
-    const response = await this.queryTable(table, query, {
-      responseFormat: 'delta',
-      readerFeatures,
-      includeEndStreamAction: true,
-      ...(read.signal && { signal: read.signal }),
-    });
-    yield* readDelta(response, this.#fetch, read);
+    const request = readOptions(maxFiles, read.signal);
+    yield* readDelta(
+      (pageToken) => this.queryTable(table, pageToken ? { ...query, pageToken } : query, request),
+      this.#fetch,
+      read,
+    );
   }
   async read(table: TableName, options: DeltaReadOptions = {}) {
     const rows = [];
     for await (const row of this.scan(table, options)) rows.push(row);
     return rows;
   }
-  async *changes(table: TableName, bounds: Changes, signal?: AbortSignal) {
-    const response = await this.queryChanges(
-      table,
-      { ...bounds, includeHistoricalMetadata: true, includeHistoricalProtocol: true },
-      { responseFormat: 'delta', readerFeatures, includeEndStreamAction: true, ...(signal && { signal }) },
+  async *changes(table: TableName, bounds: Omit<Changes, 'pageToken'>, signal?: AbortSignal) {
+    const query = { ...bounds, includeHistoricalMetadata: true, includeHistoricalProtocol: true };
+    const request = readOptions(query.maxFiles, signal);
+    yield* readChanges(
+      (pageToken) => this.queryChanges(table, pageToken ? { ...query, pageToken } : query, request),
+      this.#fetch,
+      signal,
     );
-    yield* readChanges(response, this.#fetch, signal);
   }
 }

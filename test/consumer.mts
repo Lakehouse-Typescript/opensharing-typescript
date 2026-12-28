@@ -29,9 +29,16 @@ async function read(profile: Profile) {
   const client = new SharingClient(profile);
   const shared: SharedTable = await client.getTable(table);
   if (shared.format?.includes('delta')) {
-    const snapshot = await client.queryTable(table, { version: 0 });
+    const snapshot = await client.queryTable(table, { version: 0, maxFiles: 100 });
     const actions: Action[] = await collect(snapshot.actions);
-    const changes: ChangeRow[] = await collect(client.changes(table, { startingVersion: 1 }));
+    const end = actions.at(-1);
+    if (end && 'endStreamAction' in end && end.endStreamAction.nextPageToken)
+      await collect(
+        (await client.queryTable(table, { version: 0, pageToken: end.endStreamAction.nextPageToken }))
+          .actions,
+      );
+    await collect(client.scan(table, { maxFiles: 50, limit: 10 }));
+    const changes: ChangeRow[] = await collect(client.changes(table, { startingVersion: 1, maxFiles: 10 }));
     return { actions, changes };
   }
   const catalog = await connectIceberg(profile, shared.share);

@@ -146,7 +146,13 @@ export interface Snapshot {
   version?: number;
   timestamp?: string;
 }
-export interface Query extends Snapshot {
+interface FilePage {
+  /** Maximum number of data files per response. */
+  maxFiles?: number;
+  /** Continue the same query with the cursor from the previous end marker. */
+  pageToken?: string;
+}
+export interface Query extends Snapshot, FilePage {
   startingVersion?: number;
   endingVersion?: number;
   includeHistoricalProtocol?: boolean;
@@ -156,7 +162,7 @@ export interface Query extends Snapshot {
   includeRefreshToken?: boolean;
   refreshToken?: string;
 }
-export interface Changes {
+export interface Changes extends FilePage {
   startingVersion?: number;
   startingTimestamp?: string;
   endingVersion?: number;

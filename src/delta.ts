@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import type { ServerResponse } from 'node:http';
 import {
@@ -50,7 +51,9 @@ function parameters(ctx: Context, keys: readonly string[]) {
     if (key.startsWith('include')) {
       if (!/^(true|false)$/i.test(value)) invalid('Expected a boolean for ' + key);
       values[key] = value.toLowerCase() === 'true';
-    } else values[key] = key.toLowerCase().endsWith('version') ? numberParam(ctx.params, key) : value;
+    } else
+      values[key] =
+        key === 'maxFiles' || key.toLowerCase().endsWith('version') ? numberParam(ctx.params, key) : value;
   }
   return values;
 }
@@ -97,6 +100,68 @@ interface Refresh {
   version: number;
   expiresAt: number;
 }
+interface FileCursor extends Refresh {
+  offset: number;
+  commit?: number;
+  size: number;
+  selection: string;
+}
+
+type FilePage = Omit<FileCursor, 'version'> & { version?: number };
+
+function filePage(
+  ctx: Context,
+  access: Access,
+  query: Record<string, unknown>,
+  changes: boolean,
+): FilePage | undefined {
+  const size = integer(query.maxFiles, 'maxFiles');
+  const token = query.pageToken;
+  if (size === undefined && token === undefined) return;
+  if (!changes && query.startingVersion !== undefined)
+    invalid('Use the changes endpoint to page a commit range');
+  if (size !== undefined && (size < 1 || size > 2147483647))
+    invalid('Use a positive 32-bit integer for maxFiles');
+  // Keep the cursor small even when the request contains large predicate hints.
+  const kind = changes ? 'changes' : 'snapshot';
+  const selection = createHash('sha256')
+    .update(
+      JSON.stringify(
+        changes
+          ? [
+              query.startingVersion,
+              query.startingTimestamp,
+              query.endingVersion,
+              query.endingTimestamp,
+              query.includeHistoricalMetadata,
+              query.includeHistoricalProtocol,
+            ]
+          : [query.version, query.timestamp, query.limitHint, query.predicateHints, query.jsonPredicateHints],
+      ),
+    )
+    .digest('hex');
+  const { files } = ctx;
+  if (token === undefined) {
+    return {
+      ...files.ticket(access, 86_400_000),
+      selection,
+      size: size!,
+      offset: 0,
+    };
+  }
+  if (typeof token !== 'string') invalid('Expected a file page token');
+  const cursor = files.tokens.verify<FileCursor>(kind, token);
+  if (
+    cursor.keyId !== access.recipient.keyId ||
+    cursor.grantId !== access.grantId ||
+    cursor.tableId !== access.table.id ||
+    cursor.expiresAt <= files.catalog.now() ||
+    cursor.selection !== selection
+  )
+    invalid('Supply an active page token for the same query');
+  return { ...cursor, size: size ?? cursor.size };
+}
+
 async function plan(
   ctx: Context,
   access: Access,
@@ -127,6 +192,7 @@ async function plan(
     invalid('Timestamp ranges are available on changes');
   if (!access.table.history && (incremental || version !== undefined || timestamp !== undefined))
     throw new SharingError(403, 'PERMISSION_DENIED', 'The provider shares the current snapshot only');
+  const page = filePage(ctx, access, query, changes);
   if (
     (query.refreshToken !== undefined || query.includeRefreshToken) &&
     (incremental || version !== undefined || timestamp !== undefined)
@@ -142,20 +208,28 @@ async function plan(
       refresh.expiresAt <= ctx.files.catalog.now()
     )
       invalid('Invalid or expired refresh token');
+    if (page?.version !== undefined && refresh.version !== page.version)
+      invalid('Refresh and page tokens must select the same version');
     version = refresh.version;
   }
+  const historical = incremental && (!changes || query.includeHistoricalMetadata === true);
+  const needsTimes = incremental || version !== undefined || timestamp !== undefined;
+  // A change feed pins the upper bound as well as the header schema, including
+  // when the original request left the ending version open.
+  if (changes && page?.version !== undefined && page.version !== Number(latest.version)) {
+    latest = await latest.atVersion(page.version).catch(() => invalid('Version unavailable'));
+    assertIdentity(access.table, latest.metadata.id);
+  }
+  if (!changes) version = page?.version ?? version;
   const last = Number(latest.version);
   if ((start ?? version ?? 0) > last) invalid('Version is after the latest commit');
-  const times =
-    incremental || version !== undefined || timestamp !== undefined
-      ? await history(latest, storage)
-      : new Map<number, number>();
+  const times = needsTimes ? await history(latest, storage) : new Map<number, number>();
   if (startTime !== undefined) start = at(times, startTime, true);
   if (endTime !== undefined) {
     if (endTime > (times.get(last) ?? Infinity)) invalid('endingTimestamp is after the latest commit');
     end = at(times, endTime, false);
   }
-  if (timestamp !== undefined) version = at(times, timestamp, false);
+  if (timestamp !== undefined && version === undefined) version = at(times, timestamp, false);
   version = start ?? version ?? last;
   end = Math.min(end ?? last, last);
   if (version > last || end < version) invalid('Invalid version range');
@@ -164,9 +238,8 @@ async function plan(
   assertIdentity(access.table, first.metadata.id);
   if (changes && !cdfEnabled(first.metadata))
     invalid('Change Data Feed was disabled at the starting version');
-  const historical = incremental && (!changes || query.includeHistoricalMetadata === true);
   const header = changes && !historical ? latest : first;
-  return { version, end, changes, incremental, historical, header, times, limit };
+  return { version, end, changes, incremental, historical, header, times, limit, page, last };
 }
 
 interface CommitAction {
@@ -204,6 +277,39 @@ function noOpMerge(actions: CommitAction[]) {
 }
 
 type Plan = Awaited<ReturnType<typeof plan>>;
+
+interface SnapshotFiles {
+  key: string | undefined;
+  totals: { numFiles: number; size: bigint };
+  selected: readonly FileAction[];
+}
+
+// Keep at most one unsigned selection per provider. A continuation can always
+// rebuild it after collection or an intervening query using the pinned version.
+const recentSelection = new WeakMap<Context['files'], WeakRef<SnapshotFiles>>();
+
+function snapshotFiles(files: Context['files'], read: Plan, query: Record<string, unknown>): SnapshotFiles {
+  const { page, header, version, limit } = read;
+  const key = page && JSON.stringify([page.tableId, page.grantId, page.keyId, version, page.selection]);
+  if (page?.offset) {
+    const previous = recentSelection.get(files)?.deref();
+    if (previous && previous.key === key) return previous;
+  }
+  const list = header.files();
+  // A checkpoint can reorder the same version's add actions between requests.
+  const ordered = page ? list.toSorted((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)) : list;
+  const selected = selectFiles(
+    ordered,
+    query.jsonPredicateHints,
+    limit,
+    Array.isArray(query.predicateHints) && !!query.predicateHints.length,
+  );
+  const totals = { numFiles: list.length, size: list.reduce((sum, file) => sum + BigInt(file.size), 0n) };
+  const snapshot = { key, totals, selected };
+  if (page && page.offset + page.size < selected.length) recentSelection.set(files, new WeakRef(snapshot));
+  return snapshot;
+}
+
 async function* changes(
   storage: DeltaStorage,
   options: Capabilities,
@@ -212,21 +318,25 @@ async function* changes(
   writer: ReturnType<typeof lineWriter>,
   protocolHistory: boolean,
 ) {
-  for (let version = read.version; version <= read.end; version++) {
+  const { page } = read;
+  let remaining = page?.size ?? Infinity;
+  for (let version = page?.commit ?? read.version; version <= read.end; version++) {
     const timestamp = read.times.get(version);
     if (timestamp === undefined) invalid('Missing commit timestamp for version ' + version);
     const actions = await commit(storage, version);
     const useCdc = read.changes && actions.some((a) => a.cdc);
     const skip = read.changes && !useCdc && noOpMerge(actions);
+    // The prior page already emitted the history actions up to the cursor.
+    const emitHistory = version > read.version && version !== page?.commit;
     for (const { protocol, metaData } of actions) {
       if (protocol) {
         checkFeatures(protocol, options, format);
-        if (version > read.version && protocolHistory && format === 'delta')
+        if (emitHistory && protocolHistory && format === 'delta')
           yield protocolLine(protocol, format, version);
       }
       if (metaData) {
         if (read.changes && !cdfEnabled(metaData)) invalid('Change Data Feed disabled at version ' + version);
-        if (version > read.version && read.historical) yield metadataLine(metaData, format, version);
+        if (emitHistory && read.historical) yield metadataLine(metaData, format, version);
       }
     }
     if (skip) continue;
@@ -246,7 +356,12 @@ async function* changes(
       }
     }
     let previousFiles: ReturnType<DeltaTable['files']> | undefined;
-    for (const { cdc, add, remove } of actions) {
+    const start = page?.commit === version ? page.offset : 0;
+    for (let offset = start; offset < actions.length; offset++) {
+      const { cdc, add, remove } = actions[offset]!;
+      if (useCdc ? !cdc : !add?.dataChange && !remove?.dataChange) continue;
+      // Stop at the next eligible action, before signing its file URL.
+      if (remaining-- === 0) return { commit: version, offset };
       if (useCdc) {
         if (cdc) yield await writer.file('cdf', cdc, version, timestamp);
         continue;
@@ -292,6 +407,8 @@ export async function delta(ctx: Context, access: Access, action: string) {
                 'endingVersion',
                 'includeHistoricalMetadata',
                 'includeHistoricalProtocol',
+                'maxFiles',
+                'pageToken',
               ]
             : ['version', 'timestamp'],
         );
@@ -309,7 +426,7 @@ export async function delta(ctx: Context, access: Access, action: string) {
   }
   const options = capabilities(ctx);
   const read = await plan(ctx, access, latest, storage, action, query);
-  const { header, incremental, version } = read;
+  const { header, incremental, version, page } = read;
   const { protocol, metadata } = header;
   const format = protocol.minReaderVersion === 1 && options.formats.includes('parquet') ? 'parquet' : 'delta';
   if (!options.formats.includes(format)) invalid('Request a Delta response for this table protocol');
@@ -320,8 +437,8 @@ export async function delta(ctx: Context, access: Access, action: string) {
       invalid('Advertise columnMapping in readerFeatures');
   }
   const writer = lineWriter(ctx, access, format, options);
-  const list = read.changes ? undefined : header.files();
-  const end = action !== 'metadata' && (options.end || query.includeRefreshToken === true);
+  const snapshot = read.changes ? undefined : snapshotFiles(files, read, query);
+  const end = action !== 'metadata' && (options.end || query.includeRefreshToken === true || !!page);
   const protocolHistory = incremental && query.includeHistoricalProtocol === true;
   const stream = incremental ? changes(storage, options, format, read, writer, protocolHistory) : undefined;
   // Validate the first change before committing a successful HTTP status.
@@ -345,25 +462,43 @@ export async function delta(ctx: Context, access: Access, action: string) {
     );
     await write(
       res,
-      metadataLine(metadata, format, read.changes && !read.historical ? undefined : version, list),
+      metadataLine(
+        metadata,
+        format,
+        read.changes && !read.historical ? undefined : version,
+        snapshot?.totals,
+      ),
     );
-    if (stream) {
-      if (first && !first.done) await write(res, first.value);
-      for await (const line of stream) await write(res, line);
-    } else if (action === 'query' && list) {
-      const selected = selectFiles(
-        list,
-        query.jsonPredicateHints,
-        read.limit,
-        Array.isArray(query.predicateHints) && !!query.predicateHints.length,
-      );
+    let nextPageToken: string | undefined;
+    if (stream && first) {
+      let line = first;
+      while (!line.done) {
+        await write(res, line.value);
+        line = await stream.next();
+      }
+      if (page && line.value)
+        nextPageToken = files.tokens.sign('changes', {
+          ...page,
+          version: read.last,
+          ...line.value,
+        } satisfies FileCursor);
+    } else if (action === 'query' && snapshot) {
+      const { selected } = snapshot;
+      const offset = page?.offset ?? 0;
+      const stop = page ? Math.min(offset + page.size, selected.length) : selected.length;
+      if (page && stop < selected.length)
+        nextPageToken = files.tokens.sign('snapshot', {
+          ...page,
+          version,
+          offset: stop,
+        } satisfies FileCursor);
       const historical = query.version !== undefined || query.timestamp !== undefined;
-      for (const file of selected)
+      for (let i = offset; i < stop; i++)
         await write(
           res,
           await writer.file(
             'file',
-            file,
+            selected[i]!,
             historical ? version : undefined,
             historical ? read.times.get(version) : undefined,
           ),
@@ -379,7 +514,7 @@ export async function delta(ctx: Context, access: Access, action: string) {
             expiresAt: files.catalog.now() + 86_400_000,
           })
         : undefined;
-      await write(res, writer.end(refresh));
+      await write(res, writer.end(refresh, nextPageToken));
     }
     res.end();
   } catch (error) {

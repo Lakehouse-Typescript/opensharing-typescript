@@ -60,12 +60,11 @@ export function metadataLine(
   metadata: Metadata,
   format: ResponseFormat,
   version?: number,
-  files?: readonly AddFile[],
+  totals?: { numFiles: number; size: bigint },
 ) {
   const info = {
     version,
-    numFiles: files?.length,
-    size: files?.reduce((sum, f) => sum + BigInt(f.size), 0n),
+    ...totals,
     accessModes: ['url'],
   };
   const { id, name, description, schemaString, partitionColumns } = metadata;
@@ -125,9 +124,13 @@ export function lineWriter(ctx: Context, access: Access, format: ResponseFormat,
       .digest('hex');
   let hasFiles = false;
   return {
-    end(refreshToken?: string) {
+    end(refreshToken?: string, nextPageToken?: string) {
       return {
-        endStreamAction: { refreshToken, minUrlExpirationTimestamp: hasFiles ? ticket.expiresAt : undefined },
+        endStreamAction: {
+          refreshToken,
+          nextPageToken,
+          minUrlExpirationTimestamp: hasFiles ? ticket.expiresAt : undefined,
+        },
       };
     },
     async file(

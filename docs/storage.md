@@ -2,6 +2,10 @@
 
 The provider resolves the current table metadata for each query. Recipients read data directly from object storage using signed Delta GET URLs or temporary Iceberg credentials.
 
+Pass the full Parquet file action to `client.download(file)` to check the downloaded byte count
+against `file.size`. For range reads, configure the object store to expose `Content-Range` to
+browser clients. The reader checks the returned offsets and total size against the snapshot.
+
 ## S3
 
 Install the optional AWS SDK modules in the provider application.

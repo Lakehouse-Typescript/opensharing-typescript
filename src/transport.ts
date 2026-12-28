@@ -31,13 +31,71 @@ export async function check(response: Response) {
   );
 }
 
+async function rejectFile(response: Response, message: string): Promise<never> {
+  await response.body?.cancel().catch(() => {});
+  malformed(message);
+}
+
+export async function fullFileSize(response: Response) {
+  if (response.status !== 200 || response.headers.has('content-range'))
+    return rejectFile(response, 'Expected a complete shared file');
+  const length = response.headers.get('content-length');
+  if (length === null) return;
+  if (!/^\d+$/.test(length)) return rejectFile(response, 'Invalid shared file size');
+  return BigInt(length);
+}
+
+export async function fullFile(response: Response, size?: bigint) {
+  const length = await fullFileSize(response);
+  // Fetch decodes compressed bodies. Cross-origin responses can hide Content-Encoding.
+  const encoding = response.headers.get('content-encoding')?.toLowerCase();
+  if (encoding === 'identity' || (!encoding && response.type !== 'cors')) {
+    if (length !== undefined && size !== undefined && length !== size)
+      return rejectFile(response, 'Unexpected shared file size');
+    size ??= length;
+  }
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (size !== undefined && BigInt(bytes.length) !== size) malformed('Unexpected shared file size');
+  return bytes;
+}
+
+export async function rangeBytes(response: Response, start: bigint, length: number, size?: bigint) {
+  const end = start + BigInt(length) - 1n;
+  const match = /^bytes (\d+)-(\d+)\/(\d+|\*)$/i.exec(response.headers.get('content-range') ?? '');
+  if (response.status !== 206 || !match || BigInt(match[1]!) !== start || BigInt(match[2]!) !== end)
+    return rejectFile(response, 'Unexpected shared file byte range');
+  const total = match[3] === '*' ? undefined : BigInt(match[3]!);
+  if ((total !== undefined && total <= end) || (size !== undefined && total !== size))
+    return rejectFile(response, 'Unexpected shared file size');
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (bytes.length !== length) malformed('Incomplete shared file byte range');
+  return bytes;
+}
+
+export interface FileReference {
+  url: string;
+  size?: number | bigint;
+}
+
 export async function fileBytes(
   fetcher: typeof fetch,
-  url: string,
+  { url, size }: FileReference,
   range?: { start: number; end: number },
   signal?: AbortSignal,
 ) {
   if (!/^https?:\/\//i.test(url)) malformed('Invalid shared file URL');
+  if (size !== undefined && ((typeof size !== 'bigint' && !Number.isSafeInteger(size)) || size < 0))
+    malformed('Invalid shared file size');
+  const expected = size === undefined ? undefined : BigInt(size);
+  if (
+    range &&
+    (!Number.isSafeInteger(range.start) ||
+      !Number.isSafeInteger(range.end) ||
+      range.start < 0 ||
+      range.end < range.start ||
+      (expected !== undefined && BigInt(range.end) > expected))
+  )
+    malformed('Invalid shared file byte range');
   if (range && range.end === range.start) return new Uint8Array();
   const headers = new Headers();
   if (range) headers.set('Range', `bytes=${range.start}-${range.end - 1}`);
@@ -50,16 +108,13 @@ export async function fileBytes(
       signal: signal ?? null,
     }),
   );
-  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (range && response.status === 206)
+    return rangeBytes(response, BigInt(range.start), range.end - range.start, expected);
+  // Some object stores answer Range with the whole file.
+  const bytes = await fullFile(response, expected);
   if (!range) return bytes;
-  if (response.status === 200 && bytes.length >= range.end) return bytes.subarray(range.start, range.end);
-  if (
-    response.status !== 206 ||
-    bytes.length !== range.end - range.start ||
-    !response.headers.get('content-range')?.startsWith(`bytes ${range.start}-${range.end - 1}/`)
-  )
-    malformed('Unexpected shared file byte range');
-  return bytes;
+  if (bytes.length < range.end) malformed('Incomplete shared file byte range');
+  return bytes.subarray(range.start, range.end);
 }
 
 export function tableVersion(response: Response): number {
@@ -125,6 +180,8 @@ async function* actions(response: Response, expectEnd: boolean): AsyncGenerator<
           'STREAM_ERROR',
           String(end.errorMessage),
         );
+      if (end.nextPageToken !== undefined && typeof end.nextPageToken !== 'string')
+        malformed('Invalid next page token');
       ended = true;
     }
     if ((index === 0 && kind !== 'protocol') || (index === 1 && kind !== 'metaData'))

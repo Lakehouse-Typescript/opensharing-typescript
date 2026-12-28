@@ -61,6 +61,34 @@ export async function reports(profile: string) {
 
 `client.read(orders)` collects a Delta snapshot in memory. `client.scan` yields rows as the reader decodes the files. The low-level `queryTable` and `queryChanges` methods expose an async iterable of protocol actions and signed file URLs.
 
+### Page through a Delta snapshot
+
+Set `maxFiles` to control how many data files the provider signs per snapshot request.
+Both `scan` and `read` follow continuation tokens automatically. Each page belongs to
+the version selected by the first request, even as writers append more data.
+
+```ts
+for await (const order of client.scan(orders, {
+  maxFiles: 100,
+  where: "region = 'EU'",
+  columns: ['id', 'units'],
+  limit: 250,
+})) {
+  console.log(order.id, order.units);
+}
+```
+
+This scan requests up to 100 files at a time and yields up to 250 matching orders
+across all pages. Breaking out of the loop also stops page requests.
+
+For manual paging, start with `client.queryTable(orders, { maxFiles: 100 })`.
+Consume `response.actions` through the final `endStreamAction`. When it carries a
+`nextPageToken`, repeat the query with the same snapshot selectors and hints,
+passing the token as `pageToken`. The final page has an empty or absent token.
+OpenSharing binds each continuation to the original table, recipient and grant.
+Tokens last up to 24 hours in the running provider process. Start a fresh query
+after a restart.
+
 ### Follow a table
 
 Continue inside `reports` with the table names and clients from the previous example. For Delta, enable Change Data Feed on the source and set `history: true` on the registration. Load `lastAppliedVersion` as the number of the last version you processed. Both version bounds are inclusive. Save the end version after applying the complete batch.
@@ -69,12 +97,22 @@ Continue inside `reports` with the table names and clients from the previous exa
 const end = await client.getTableVersion(orders);
 if (end > lastAppliedVersion) {
   for await (const change of client.changes(orders, {
-    startingVersion: lastAppliedVersion + 1, endingVersion: end,
+    startingVersion: lastAppliedVersion + 1, endingVersion: end, maxFiles: 100,
   })) {
     console.log(change._change_type, change._commit_version, change.id);
   }
 }
 ```
+
+`changes` follows pages in commit order. Each request returns up to 100 files
+in this example. A single commit can span pages. Save the checkpoint after the
+iterator finishes so every change in the final commit reaches your destination.
+With an open upper bound, the first request fixes the final version for the scan.
+
+For manual paging with `queryChanges`, repeat the original bounds and history
+options with the returned `pageToken`. Each page repeats the initial protocol
+and metadata. Apply those two headers once, then process the remaining actions
+in order, including schema updates between commits.
 
 For automatic checkpoints, add `lakeflow-typescript` to the recipient’s
 Node.js project. Put these imports at the top of a separate module and

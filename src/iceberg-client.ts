@@ -7,7 +7,7 @@ import {
 } from 'iceberg-typescript/rest';
 import type { FileIO } from 'iceberg-typescript/table';
 import { invalid, objectName, parseProfile, type Profile } from './protocol.js';
-import { activeProfile, check, malformed } from './transport.js';
+import { activeProfile, check, fullFile, fullFileSize, malformed, rangeBytes } from './transport.js';
 
 export type SharedIcebergCatalog = Pick<
   RestCatalog,
@@ -74,27 +74,18 @@ function providerIO(endpoint: string, fetcher: typeof fetch) {
     }
     return {
       async read(location, signal) {
-        return new Uint8Array(await (await request(location, signal)).arrayBuffer());
+        return fullFile(await request(location, signal));
       },
       async size(location, signal) {
-        const length = (await request(location, signal, undefined, true)).headers.get('content-length');
-        if (!length || !/^\d+$/.test(length)) malformed('Missing file size');
-        return BigInt(length);
+        const length = await fullFileSize(await request(location, signal, undefined, true));
+        if (length === undefined) malformed('Missing file size');
+        return length;
       },
       async readRange(location, offset, length, expectedSize, signal) {
         if (length === 0) return new Uint8Array();
         const span = offset + '-' + (offset + BigInt(length) - 1n);
         const response = await request(location, signal, 'bytes=' + span);
-        const content = response.headers.get('content-range');
-        if (
-          response.status !== 206 ||
-          !content?.startsWith('bytes ' + span + '/') ||
-          (expectedSize !== undefined && content !== 'bytes ' + span + '/' + expectedSize)
-        )
-          malformed('Unexpected Iceberg file range');
-        const bytes = new Uint8Array(await response.arrayBuffer());
-        if (bytes.length !== length) malformed('Incomplete Iceberg file range');
-        return bytes;
+        return rangeBytes(response, offset, length, expectedSize);
       },
     };
   };

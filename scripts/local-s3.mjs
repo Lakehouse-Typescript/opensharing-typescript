@@ -94,7 +94,16 @@ try {
   const recipient = new SharingClient(profile);
   assert.deepEqual(await recipient.read(ref), [{ id: 10 }]);
   await orders.append([{ id: 20 }]);
-  assert.equal((await Array.fromAsync(recipient.changes(ref, { startingVersion: 1 })))[0].id, 20);
+  const paged = await recipient.read(ref, { maxFiles: 1 });
+  assert.deepEqual(paged.map((row) => row.id).sort(), [10, 20]);
+  const changes = await Array.fromAsync(recipient.changes(ref, { startingVersion: 0, maxFiles: 1 }));
+  assert.deepEqual(
+    changes.map((row) => [row._commit_version, row.id]),
+    [
+      [0n, 10],
+      [1n, 20],
+    ],
+  );
   const shared = await connectIceberg(profile, 'reports', {
     storage: 'cloud',
     s3: { endpoint, region, pathStyle: true },

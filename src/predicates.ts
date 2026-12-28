@@ -71,6 +71,8 @@ export function selectFiles(
   limit: number | undefined,
   hasSql: boolean,
 ) {
+  if (limit === 0) return [];
+  if (hint === undefined && (limit === undefined || hasSql)) return files;
   let predicate: unknown;
   if (typeof hint === 'string') {
     try {
@@ -79,7 +81,6 @@ export function selectFiles(
       /* An unreadable hint leaves all files eligible. */
     }
   }
-  if (limit === 0) return [];
   const selected: AddFile[] = [];
   let rows = 0;
   for (const file of files) {
