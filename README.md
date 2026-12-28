@@ -2,7 +2,7 @@
 
 Grant read-only access to lakehouse tables over HTTP. A recipient uses one JSON profile to discover tables, read a snapshot and follow new commits from Node.js or a browser. The provider runs in Node.js and keeps the files in place.
 
-Node.js 22.15+ · [Features](FEATURES.md) · [Apache 2.0](LICENSE)
+Node.js 22.15+ · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/opensharing-typescript/blob/main/FEATURES.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
 
 ## Quick start
 
