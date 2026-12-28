@@ -140,6 +140,59 @@ test('JSON partition hints safely prune files and fall back on unknown predicate
   assert.equal((await files({ limitHint: 0 })).length, 0);
 });
 
+test('empty Delta partition values are null for hints, limits and paging', async (t) => {
+  const { root, client, provider } = await setup(t);
+  const location = join(root, 'nullable');
+  const ref = { ...orders, name: 'nullable' };
+  const rows = [
+    { id: 1n, region: null },
+    { id: 2n, region: 'EU' },
+    { id: 3n, region: 'US' },
+  ];
+  const original = await createTable(location, s.struct({ id: s.long(), region: s.string().nullable() }), {
+    rows,
+    partitionBy: ['region'],
+  });
+  // Delta writers may encode a null partition as an empty string in the log.
+  const log = join(location, '_delta_log', '00000000000000000000.json');
+  const actions = (await readFile(log, 'utf8')).trim().split('\n').map(JSON.parse);
+  const missing = actions.find((action) => action.add?.partitionValues.region === null);
+  missing.add.partitionValues.region = '';
+  await writeFile(log, actions.map((action) => JSON.stringify(action)).join('\n') + '\n');
+  await provider.addTable({ ...ref, location, format: 'delta' });
+  assert.deepEqual(sorted(await client.read(ref)), rows);
+
+  const column = { op: 'column', name: 'region', valueType: 'string' };
+  const isNull = (child) => ({ op: 'isNull', children: [child] });
+  const present = { op: 'not', children: [isNull(column)] };
+  const regions = async (predicate, query = {}) => {
+    const response = await lines(
+      client.queryTable(ref, { jsonPredicateHints: JSON.stringify(predicate), ...query }),
+    );
+    return response.flatMap((action) => (action.file ? [action.file.partitionValues.region] : []));
+  };
+  assert.deepEqual(await regions(isNull(column)), ['']);
+  assert.deepEqual(await regions(present, { limitHint: 1 }), ['EU']);
+  assert.deepEqual(await regions(isNull(column), { maxFiles: 1, limitHint: 1 }), ['']);
+  assert.deepEqual((await regions(present)).sort(), ['EU', 'US']);
+  assert.deepEqual(await regions(isNull({ op: 'literal', value: '', valueType: 'string' })), []);
+
+  // A later writer may store an explicit null in the same table.
+  const extra = { id: 4n, region: null };
+  await original.append([extra]);
+  const query = { jsonPredicateHints: JSON.stringify(isNull(column)), maxFiles: 1 };
+  const first = await lines(client.queryTable(ref, query));
+  const pageToken = first.at(-1).endStreamAction.nextPageToken;
+  assert.ok(pageToken);
+  const last = await lines(client.queryTable(ref, { ...query, pageToken }));
+  assert.equal(last.at(-1).endStreamAction.nextPageToken, undefined);
+  assert.deepEqual([first, last].map((page) => page[2].file.partitionValues.region).sort(), ['', null]);
+  assert.deepEqual(sorted(await client.read(ref, { where: 'region IS NULL', maxFiles: 1 })), [
+    rows[0],
+    extra,
+  ]);
+});
+
 test('invalid ranges and selectors fail with protocol errors, current-only grants exclude history', async (t) => {
   const { client, provider, deltaPath, request } = await setup(t);
   for (const query of [

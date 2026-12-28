@@ -11,7 +11,8 @@ function leaf(node: unknown, values: Partitions) {
       : node.op === 'column' && typeof node.name === 'string' && Object.hasOwn(values, node.name)
         ? values[node.name]
         : undefined;
-  if (raw === null) return null;
+  // Delta serializes null partitions as empty strings. A literal keeps its SQL value.
+  if (raw === null || (node.op === 'column' && raw === '')) return null;
   if (typeof raw !== 'string') return;
   switch (node.valueType) {
     case 'string':
