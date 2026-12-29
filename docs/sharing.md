@@ -140,13 +140,13 @@ options with the returned `pageToken`. Each page repeats the initial protocol
 and metadata. Apply those two headers once, then process the remaining actions
 in order, including schema updates between commits.
 
-For automatic checkpoints, add `lakeflow-typescript` to the recipient’s
+For automatic checkpoints, add `lakeflow` to the recipient’s
 Node.js project. Put these imports at the top of a separate module and
 call `syncOrders(profile)` with the same profile text used by `reports`.
 
 ```ts
-import { Pipeline } from 'lakeflow-typescript';
-import { sharedDeltaChanges } from 'lakeflow-typescript/sharing';
+import { Pipeline } from 'lakeflow';
+import { sharedDeltaChanges } from 'lakeflow/sharing';
 import { SharingClient } from 'opensharing-typescript/client';
 
 export async function syncOrders(profile: string) {
@@ -199,7 +199,7 @@ if (head) {
 
 For a Lakeflow pipeline, pass the shared catalog directly to
 `icebergChanges({ catalogId: 'store', catalog, table: inventory }, { keys: ['id'] })`
-from `lakeflow-typescript/iceberg`. Lakeflow checks the table UUID, schema,
+from `lakeflow/iceberg`. Lakeflow checks the table UUID, schema,
 name mapping and snapshot ancestry when it resumes. Run a full refresh to
 rebuild the projection after a rename.
 
