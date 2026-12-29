@@ -6,7 +6,7 @@ import { iceberg } from './iceberg.js';
 import { delta } from './delta.js';
 import { json, page, respondError, type Context } from './http.js';
 import { endpointUrl, invalid, missing, objectName, type ShareDetails, type TableName } from './protocol.js';
-import { Sources, type RemoteStorage } from './storage.js';
+import { Sources, type IcebergSource, type RemoteStorage } from './storage.js';
 
 export interface ProviderOptions {
   database?: string;
@@ -15,6 +15,8 @@ export interface ProviderOptions {
   storageCredentialTtlMs?: number;
   allowedOrigins?: readonly string[];
   remote?: RemoteStorage;
+  /** Resolve a canonical local table URI through a trusted catalog. Return undefined for LocalTable. */
+  loadLocalIceberg?: (location: string) => Promise<IcebergSource | undefined>;
   now?: () => number;
   onError?: (error: unknown) => void;
 }
@@ -85,7 +87,7 @@ export class SharingProvider {
     this.#catalog = new Catalog(options.database ?? ':memory:', options.now ?? Date.now);
     this.#files = new Files(
       this.#catalog,
-      new Sources(options.remote),
+      new Sources(options.remote, options.loadLocalIceberg),
       options.fileTtlMs ?? 300_000,
       options.storageCredentialTtlMs ?? 960_000,
     );

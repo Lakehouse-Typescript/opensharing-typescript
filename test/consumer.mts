@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import type { RestCatalog, TableIdentifier } from 'iceberg-typescript/rest';
 import { SharingProvider, createProfile, type TableRegistration } from 'opensharing-typescript';
 import {
   SharingClient,
@@ -16,7 +17,13 @@ const table: TableRegistration = {
   format: 'delta',
   location: 'orders',
 };
-const provider = new SharingProvider();
+const local = new Map<string, { catalog: RestCatalog; table: TableIdentifier }>();
+const provider = new SharingProvider({
+  async loadLocalIceberg(location) {
+    const source = local.get(location);
+    return source?.catalog.loadTable(source.table);
+  },
+});
 const server = await provider.listen();
 
 async function collect<T>(values: AsyncIterable<T>): Promise<T[]> {
@@ -43,7 +50,12 @@ async function read(profile: Profile) {
   }
   const catalog = await connectIceberg(profile, shared.share);
   const id = { namespace: [shared.schema], name: shared.name };
-  return collect(catalog.scan(id));
+  const pinned = await catalog.openTable(id);
+  const snapshotId = pinned.currentSnapshot()?.['snapshot-id'];
+  return {
+    rows: await collect(pinned.scan()),
+    changes: snapshotId === undefined ? [] : await collect(pinned.scanChanges({ toSnapshot: snapshotId })),
+  };
 }
 try {
   provider.createShare('demo');

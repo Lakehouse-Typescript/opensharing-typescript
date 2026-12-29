@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createRequire } from 'node:module';
 import { open, readFile, unlink } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { SharingClient } from './client.js';
@@ -6,7 +7,7 @@ import { connectIceberg } from './iceberg-client.js';
 import { createProfile, endpointUrl, invalid, parseProfile } from './protocol.js';
 import { SharingProvider } from './provider.js';
 
-const usage = `opensharing <command> [--db sharing.sqlite]
+const usage = `Usage: opensharing <command> [--db sharing.sqlite]
 
   serve [--port 8080] [--host 127.0.0.1] [--endpoint URL] [--origin URL ...]
   share NAME
@@ -20,9 +21,15 @@ const usage = `opensharing <command> [--db sharing.sqlite]
   drop-share NAME
   inspect
 
+  -h, --help  Show this help
+  --version   Print the package version when used alone
+
 Recipient commands
   list --profile FILE [SHARE]
   read --profile FILE SHARE SCHEMA TABLE [--version NUMBER]
+
+Example:
+  opensharing read --profile profile.json demo sales orders --version 0
 `;
 
 function print(value: unknown) {
@@ -39,6 +46,8 @@ function number(value: string, label: string) {
 }
 
 async function main() {
+  if (process.argv.length === 3 && process.argv[2] === '--version')
+    return console.log(createRequire(import.meta.url)('../package.json').version);
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
@@ -188,6 +197,11 @@ async function main() {
 }
 
 main().catch((error: unknown) => {
-  console.error(error instanceof Error ? error.message : 'Command failed');
+  if (error instanceof Error && 'code' in error && error.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION') {
+    const message = error.message.split('. To specify a positional argument')[0];
+    console.error(`opensharing: ${message}\nRun opensharing --help for usage.`);
+  } else {
+    console.error(error instanceof Error ? error.message : 'Command failed');
+  }
   process.exitCode = 1;
 });

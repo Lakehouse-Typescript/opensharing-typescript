@@ -9,8 +9,8 @@ This release shares Delta Lake and Apache Iceberg tables. The provider uses one 
 | Delta snapshots | Latest version, metadata, time travel, [file pagination](docs/sharing.md#page-through-a-delta-snapshot), JSON partition hints and limit hints | Automatic page traversal, row scans, projections, filters, column mapping, deletion vectors and file downloads |
 | Delta changes | Inclusive commit ranges, [paged Change Data Feed](docs/sharing.md#follow-a-table), historical metadata and protocol actions | Automatic page traversal and row images with change type, commit version and time |
 | Delta streams | Parquet and Delta response formats, file ID hashes, end markers and snapshot refresh tokens | Streaming NDJSON parser with error propagation |
-| Iceberg REST | Catalog configuration, namespace listing and lookup, table listing and loading, credential refresh and metrics receipt | Metadata, snapshots, append scans, row changes, columnar scans and scan planning |
-| Storage | Signed local file URLs, scoped Iceberg directory access, signed S3 GETs and read-only STS sessions | HTTP ranges, automatic local Iceberg credential refresh and cloud storage adapters |
+| Iceberg REST | Catalog configuration, namespace listing and lookup, table listing and loading, credential refresh and metrics receipt | [Pinned table readers](docs/sharing.md#pin-an-iceberg-schema-and-snapshot), metadata, snapshots, append scans, row changes, columnar scans and scan planning |
+| Storage | Signed local file URLs, [catalog-managed local Iceberg tables](docs/storage.md#local-tables-managed-by-a-catalog), scoped directory access, signed S3 GETs and read-only STS sessions | HTTP ranges, automatic local Iceberg credential refresh and cloud storage adapters |
 
 ## How to choose a reader
 

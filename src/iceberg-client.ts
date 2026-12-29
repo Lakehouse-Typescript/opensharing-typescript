@@ -17,6 +17,7 @@ export type SharedIcebergCatalog = Pick<
   | 'iterateTables'
   | 'loadTableMetadata'
   | 'loadTableCredentials'
+  | 'openTable'
   | 'scan'
   | 'scanAppends'
   | 'scanChanges'

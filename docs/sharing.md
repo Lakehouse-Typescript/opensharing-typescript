@@ -102,12 +102,19 @@ Consume `response.actions` through the final `endStreamAction`. When it carries 
 `nextPageToken`, repeat the query with the same snapshot selectors and hints,
 passing the token as `pageToken`. The final page has an empty or absent token.
 OpenSharing binds each continuation to the original table, recipient and grant.
+Historical snapshot pages carry the first page’s version and commit time.
+This keeps file timestamps consistent and reads the history listing once.
 Tokens last up to 24 hours in the running provider process. Start a fresh query
 after a restart.
 
 ### Follow a table
 
 Continue inside `reports` with the table names and clients from the previous example. For Delta, enable Change Data Feed on the source and set `history: true` on the registration. Load `lastAppliedVersion` as the number of the last version you processed. Both version bounds are inclusive. Save the end version after applying the complete batch.
+
+The provider checks an explicit `endingVersion` before streaming rows. If the
+writer is still publishing that version, retry the same range after it commits.
+An empty batch can cover a schema change, so checkpoint the requested end
+even when the iterator yields zero rows.
 
 ```ts
 const end = await client.getTableVersion(orders);
@@ -170,6 +177,34 @@ for await (const row of catalog.scanAppends(inventory, { fromSnapshotExclusive: 
   console.log(row);
 }
 ```
+
+### Pin an Iceberg schema and snapshot
+
+Open the table once to read metadata, count rows and scan changes against
+the same table state. A column rename can change the schema while keeping
+the current snapshot ID. Open a fresh reader at the start of each update.
+
+```ts
+const reader = await catalog.openTable(inventory);
+const head = reader.currentSnapshot();
+if (head) {
+  const end = head['snapshot-id'];
+  const schemaId = reader.schema['schema-id'];
+  for await (const change of reader.scanChanges({ fromSnapshotExclusive: lastSnapshotId, toSnapshot: end })) {
+    console.log(change.type, change.row);
+  }
+  console.log('Processed through', end, 'with schema', schemaId);
+}
+```
+
+For a Lakeflow pipeline, pass the shared catalog directly to
+`icebergChanges({ catalogId: 'store', catalog, table: inventory }, { keys: ['id'] })`
+from `lakeflow-typescript/iceberg`. Lakeflow checks the table UUID, schema,
+name mapping and snapshot ancestry when it resumes. Run a full refresh to
+rebuild the projection after a rename.
+
+Run `node examples/history.mjs` to follow a [column rename](../examples/history.mjs)
+in both table formats, read the original snapshots and resume from each saved position.
 
 ## Manage access
 

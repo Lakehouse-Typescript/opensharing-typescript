@@ -1,31 +1,35 @@
-# OpenSharing TypeScript — Share Delta Lake and Apache Iceberg tables
+# OpenSharing TypeScript
 
-Grant read-only access to lakehouse tables over HTTP. A recipient uses one JSON profile to discover tables, read a snapshot and follow new commits from Node.js or a browser. The provider runs in Node.js and keeps the files in place.
+Give a recipient read-only access to Delta Lake and Apache Iceberg tables over HTTP. The Node.js provider keeps the files in place. With one JSON profile, the recipient can browse tables, read snapshots and follow commits in Node.js or a browser.
 
 Node.js 22.15+ · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/opensharing-typescript/blob/main/FEATURES.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
 
 ## Quick start
 
-Run the orders example from the project directory.
+Run the [orders example](examples/orders.mjs) from the repository root. A retailer gets access to two local tables over HTTP.
 
 ```sh
 npm ci
 npm run example
 ```
 
-[The example](examples/orders.mjs) shares two local tables with a retailer over HTTP. Compare the first read with the next update.
+The retailer reads each table once, then asks for just the new rows. Notice where each format resumes.
 
 | Table | First read | Next update | Resume point |
 | --- | --- | --- | --- |
 | Delta orders | Order 1, four units | Order 2, three units | `startingVersion: 1` includes version 1 |
 | Iceberg inventory | 32 units of coffee | 18 units of tea | `fromSnapshotExclusive` starts after the coffee snapshot |
 
-The example then revokes the grant, checks the retailer’s share list and removes the temporary files.
+Finally, the example revokes access, checks that the retailer’s share list is empty and cleans up the temporary files.
 
-To install the local build in another project, run `npm pack` here and install the resulting `opensharing-typescript-0.1.0.tgz` with npm.
+To use this build in another project, run `npm pack` here and install `opensharing-typescript-0.1.0.tgz` there with npm.
 
 ## Share your own tables
 
-[Register the two table formats](docs/sharing.md#share-two-existing-tables) under one share for a single audience. Use `provider.createRecipient`, `provider.grant` and `provider.listen` to give the recipient access. A grant covers the entire share, so create separate shares for groups with different access.
+A grant covers every table in a share, so use a separate share for each audience.
+
+1. [Register both table formats](docs/sharing.md#share-two-existing-tables) in the same share.
+2. Start the server with `provider.listen`.
+3. Create the recipient with `provider.createRecipient` and grant access with `provider.grant`.
 
 [Read snapshots and changes](docs/sharing.md#read-from-nodejs-or-a-browser) · [Manage access](docs/sharing.md#manage-access) · [Storage](docs/storage.md) · [Operations](docs/operations.md)

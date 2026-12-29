@@ -1,10 +1,48 @@
-# Share tables in object storage
+# Share local tables and tables in object storage
 
 The provider resolves the current table metadata for each query. Recipients read data directly from object storage using signed Delta GET URLs or temporary Iceberg credentials.
 
 Pass the full Parquet file action to `client.download(file)` to check the downloaded byte count
 against `file.size`. For range reads, configure the object store to expose `Content-Range` to
 browser clients. The reader checks the returned offsets and total size against the snapshot.
+
+## Local tables managed by a catalog
+
+Use `loadLocalIceberg` when a trusted REST catalog such as Unity Catalog publishes the
+current Iceberg metadata file in a local table directory. Map each configured directory
+to its catalog identifier. The provider passes its canonical file URI at registration
+and on each metadata request. Return `undefined` to use local table discovery for a
+directory. A catalog error reaches the caller as a failed request.
+
+Give access to a full-table audience. Iceberg grants cover every file and retained
+snapshot in the registered directory. When a Delta table and its Iceberg mirror share
+the same directory, choose recipients who may read both formats and their history.
+
+```ts
+import { realpath } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
+import type { RestCatalog } from 'iceberg-typescript/rest';
+import { SharingProvider } from 'opensharing-typescript';
+
+export async function shareStock(catalog: RestCatalog, directory: string) {
+  const root = pathToFileURL(await realpath(directory)).href;
+  const provider = new SharingProvider({
+    async loadLocalIceberg(location) {
+      if (location === root) return catalog.loadTable({ namespace: ['sales'], name: 'inventory' });
+      return undefined;
+    },
+  });
+  provider.createShare('store');
+  await provider.addTable({
+    share: 'store', schema: 'sales', name: 'inventory', format: 'iceberg', location: root,
+  });
+  return provider;
+}
+```
+
+The provider checks that the catalog reports the registered root and that the metadata
+file resolves inside it. Refreshes keep the original table UUID and require an active grant.
+Use `catalog.openTable` on the recipient to pin a version across reads.
 
 ## S3
 

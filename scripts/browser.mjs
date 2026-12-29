@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
+import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { LocalTable } from 'iceberg-typescript/table';
 import { chromium } from 'playwright-core';
 import { fixture, added } from '../test/fixture.mjs';
 
@@ -16,9 +18,12 @@ globalThis.consume = async (profile) => {
   const rows=await client.read(orders,{maxFiles:1});
   const changes=await Array.fromAsync(client.changes(orders,{startingVersion:0,maxFiles:1}));
   const catalog=await connectIceberg(profile,'store');
-  const stock=await Array.fromAsync(catalog.scan({namespace:['sales'],name:'stock'}));
+  const id={namespace:['sales'],name:'stock'};
+  const stock=await Array.fromAsync(catalog.scan(id));
+  const pinned=await catalog.openTable(id);
   return [(await client.listShares()).items[0].name,rows.map(row=>Number(row.id)).sort(),
-    changes.map(row=>[Number(row._commit_version),Number(row.id),row.region]).sort(),stock[0].units];
+    changes.map(row=>[Number(row._commit_version),Number(row.id),row.region]).sort(),stock[0].units,
+    Number(await pinned.countRows()),(await Array.fromAsync(pinned.scan()))[0].units];
 }`,
     resolveDir: process.cwd(),
   },
@@ -38,7 +43,14 @@ await once(web, 'listening');
 const origin = 'http://127.0.0.1:' + web.address().port;
 let context, browser;
 try {
-  context = await fixture({ allowedOrigins: [origin] });
+  let loads = 0;
+  context = await fixture({
+    allowedOrigins: [origin],
+    loadLocalIceberg(location) {
+      loads++;
+      return LocalTable.open(fileURLToPath(location));
+    },
+  });
   await context.delta.append([added]);
   browser = await chromium.launch({ executablePath: process.env.CHROME_PATH ?? '/usr/bin/google-chrome' });
   const page = await browser.newPage();
@@ -48,6 +60,7 @@ try {
   });
   await page.goto(origin);
   const rows = await page.evaluate((profile) => globalThis.consume(profile), context.profile);
+  assert.ok(loads > 1);
   assert.deepEqual(rows, [
     'store',
     [1, 2, 3],
@@ -56,6 +69,8 @@ try {
       [0, 2, 'US'],
       [1, 3, 'EU'],
     ],
+    10,
+    1,
     10,
   ]);
   console.log('Chromium passed cross-origin discovery, Delta snapshot and change reads, and an Iceberg scan');

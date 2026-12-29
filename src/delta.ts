@@ -103,11 +103,25 @@ interface Refresh {
 interface FileCursor extends Refresh {
   offset: number;
   commit?: number;
+  /** A snapshot has one commit time across all pages, even if log file times change. */
+  snapshotTime?: number | null;
   size: number;
   selection: string;
 }
 
 type FilePage = Omit<FileCursor, 'version'> & { version?: number };
+
+interface ChangeRange {
+  version: number;
+  end: number;
+  last: number;
+  header: DeltaTable;
+  times: Map<number, number>;
+}
+
+// An adjacent page can reuse its pinned history. An intervening reader or garbage
+// collection simply makes the next request rebuild it from the retained log.
+const recentRange = new WeakMap<Context['files'], { token: string; range: WeakRef<ChangeRange> }>();
 
 function filePage(
   ctx: Context,
@@ -214,6 +228,12 @@ async function plan(
   }
   const historical = incremental && (!changes || query.includeHistoricalMetadata === true);
   const needsTimes = incremental || version !== undefined || timestamp !== undefined;
+  if (changes && page?.version !== undefined) {
+    if (page.version > Number(latest.version)) invalid('Version unavailable');
+    const recent = recentRange.get(ctx.files);
+    const range = recent && recent.token === query.pageToken && recent.range.deref();
+    if (range) return { ...range, changes, incremental, historical, limit, page };
+  }
   // A change feed pins the upper bound as well as the header schema, including
   // when the original request left the ending version open.
   if (changes && page?.version !== undefined && page.version !== Number(latest.version)) {
@@ -223,7 +243,16 @@ async function plan(
   if (!changes) version = page?.version ?? version;
   const last = Number(latest.version);
   if ((start ?? version ?? 0) > last) invalid('Version is after the latest commit');
-  const times = needsTimes ? await history(latest, storage) : new Map<number, number>();
+  // Recipients checkpoint the inclusive end after draining the feed. Returning a
+  // shorter range would acknowledge commits that have yet to arrive.
+  if (changes && end !== undefined && end > last) invalid('endingVersion is after the latest commit');
+  let times: Map<number, number>;
+  if (!incremental && page?.version !== undefined && page.snapshotTime !== undefined) {
+    times = new Map();
+    if (page.snapshotTime !== null) times.set(page.version, page.snapshotTime);
+  } else {
+    times = needsTimes ? await history(latest, storage) : new Map();
+  }
   if (startTime !== undefined) start = at(times, startTime, true);
   if (endTime !== undefined) {
     if (endTime > (times.get(last) ?? Infinity)) invalid('endingTimestamp is after the latest commit');
@@ -476,12 +505,14 @@ export async function delta(ctx: Context, access: Access, action: string) {
         await write(res, line.value);
         line = await stream.next();
       }
-      if (page && line.value)
+      if (page && line.value) {
         nextPageToken = files.tokens.sign('changes', {
           ...page,
           version: read.last,
           ...line.value,
         } satisfies FileCursor);
+        recentRange.set(files, { token: nextPageToken, range: new WeakRef(read) });
+      }
     } else if (action === 'query' && snapshot) {
       const { selected } = snapshot;
       const offset = page?.offset ?? 0;
@@ -490,6 +521,7 @@ export async function delta(ctx: Context, access: Access, action: string) {
         nextPageToken = files.tokens.sign('snapshot', {
           ...page,
           version,
+          snapshotTime: read.times.get(version) ?? null,
           offset: stop,
         } satisfies FileCursor);
       const historical = query.version !== undefined || query.timestamp !== undefined;
