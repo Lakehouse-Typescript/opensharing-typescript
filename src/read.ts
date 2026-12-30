@@ -14,6 +14,7 @@ import { fileBytes, malformed, type FileReference } from './transport.js';
 export type DeltaReadOptions = Snapshot &
   Pick<Query, 'maxFiles'> &
   Pick<BrowserReadOptions, 'columns' | 'limit' | 'where' | 'signal'>;
+export type ChangeReadOptions = Omit<Changes, 'pageToken'> & Pick<BrowserReadOptions, 'columns'>;
 export interface ChangeRow extends Row {
   _change_type: 'insert' | 'delete' | 'update_preimage' | 'update_postimage';
   _commit_version: bigint;
@@ -67,6 +68,7 @@ function unpack(action: Action): DataFile | undefined {
 // Present one immutable commit to the Delta reader. Only the signed URLs in
 // this response are reachable, and storage requests carry no profile token.
 class SnapshotLog implements DeltaStorage {
+  readonly maxWholeFileReadBytes?: number;
   readonly #files = new Map<string, FileReference>();
   readonly #lines: string[] = [];
   readonly #fetch: typeof fetch;
@@ -75,11 +77,16 @@ class SnapshotLog implements DeltaStorage {
     metadata: Record<string, unknown>,
     fetcher: typeof fetch,
     cdc = false,
+    columns?: readonly string[],
   ) {
     this.#fetch = fetcher;
     const raw = metadata.deltaMetadata ?? metadata;
     if (!isRecord(raw) || typeof raw.schemaString !== 'string') malformed('Invalid Delta metadata');
     const schema = JSON.parse(raw.schemaString);
+    // Range reads save bandwidth on projected reports. Fetch small objects in one trip.
+    if (columns && Array.isArray(schema.fields) && columns.length < schema.fields.length) {
+      this.maxWholeFileReadBytes = 128 * 1024;
+    }
     const configuration = isRecord(raw.configuration) ? { ...raw.configuration } : {};
     if (cdc) {
       // CDC files carry _change_type by name, even when the table's columns have IDs.
@@ -225,7 +232,7 @@ export async function* readDelta(
       continue;
     }
     if (!protocol || !metadata) malformed('Missing snapshot metadata');
-    log ??= new SnapshotLog(protocol, metadata, fetcher);
+    log ??= new SnapshotLog(protocol, metadata, fetcher, false, options.columns);
     if (!('endStreamAction' in action)) {
       const file = unpack(action);
       if (!file || file.kind !== 'add') malformed('Unexpected snapshot action');
@@ -336,12 +343,20 @@ export async function* readChanges(
   fetcher: typeof fetch,
   bounds: Changes,
   signal?: AbortSignal,
+  columns?: readonly string[],
 ): AsyncGenerator<ChangeRow> {
+  // Metadata accompanies every image. Only explicit CDC files store its type in Parquet.
+  const cdcColumns = columns && [...columns, '_change_type'];
   for await (const { file, protocol, metadata } of orderedChanges(load, bounds, signal)) {
-    const log = new SnapshotLog(protocol, metadata, fetcher, file.kind === 'cdc');
+    const log = new SnapshotLog(protocol, metadata, fetcher, file.kind === 'cdc', columns);
     log.add(file);
     const table = await openTable(log);
-    for await (const row of table.scan(signal ? { signal } : {})) {
+    const projection = file.kind === 'cdc' ? cdcColumns : columns;
+    const version = BigInt(file.version);
+    for await (const row of table.scan({
+      ...(signal && { signal }),
+      ...(projection && { columns: projection }),
+    })) {
       const change = file.kind === 'add' ? 'insert' : file.kind === 'remove' ? 'delete' : row._change_type;
       if (
         change !== 'insert' &&
@@ -353,7 +368,7 @@ export async function* readChanges(
       yield {
         ...row,
         _change_type: change,
-        _commit_version: BigInt(file.version),
+        _commit_version: version,
         _commit_timestamp: new Date(file.timestamp),
       };
     }

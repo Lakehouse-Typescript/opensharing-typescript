@@ -7,7 +7,7 @@ This release shares Delta Lake and Apache Iceberg tables. The provider uses one 
 | Access | Create and remove shares, register tables, issue and rotate expiring bearer tokens, grant and revoke access | Version 1 JSON profiles with Delta and Iceberg endpoints |
 | Discovery | List and get shares, list schemas, list tables by schema or share, get a table | Paged responses and async iterators |
 | Delta snapshots | Latest version, metadata, time travel, [file pagination](docs/sharing.md#page-through-a-delta-snapshot), JSON partition hints and limit hints | Automatic page traversal, row scans, projections, filters, column mapping, deletion vectors and file downloads |
-| Delta changes | Inclusive commit ranges, [paged Change Data Feed](docs/sharing.md#follow-a-table), historical metadata and protocol actions | Automatic page traversal and row images with change type, commit version and time |
+| Delta changes | Inclusive commit ranges, [paged Change Data Feed](docs/sharing.md#follow-a-table), historical metadata and protocol actions | Automatic page traversal, projected data columns and row images with change type, commit version and time |
 | Delta streams | Parquet and Delta response formats, file ID hashes, end markers and snapshot refresh tokens | Streaming NDJSON parser with error propagation |
 | Iceberg REST | Catalog configuration, namespace listing and lookup, table listing and loading, credential refresh and metrics receipt | [Pinned table readers](docs/sharing.md#pin-an-iceberg-schema-and-snapshot), metadata, snapshots, append scans, row changes, columnar scans and scan planning |
 | Storage | Signed local file URLs, [catalog-managed local Iceberg tables](docs/storage.md#local-tables-managed-by-a-catalog), scoped directory access, signed S3 GETs and read-only STS sessions | HTTP ranges, automatic local Iceberg credential refresh and cloud storage adapters |
@@ -15,6 +15,7 @@ This release shares Delta Lake and Apache Iceberg tables. The provider uses one 
 ## How to choose a reader
 
 - Use `SharingClient` for discovery and Delta tables. Set `history: true` when registering a Delta table to share earlier versions. Enable Change Data Feed on the source for row changes. Commits that replace a deletion vector in place require explicit CDC files for row images.
+- For a list of changed keys, call `client.changes(orders, { startingVersion: 1, columns: ['id'] })`. The recipient reads each file with its commit schema and keeps `_change_type`, `_commit_version` and `_commit_timestamp` on each row. Select columns present throughout the range, or pass `columns: []` for change metadata alone. Omit `columns` to read full row images.
 - Use `connectIceberg` for Iceberg tables. Each share maps to one warehouse and each schema maps to a single-level namespace. Iceberg table access covers the dedicated storage root and retained history.
 - Import the browser entry points `opensharing-typescript/client` and `opensharing-typescript/iceberg`. The main entry point also loads the Node.js provider.
 - For other Iceberg engines, use a storage backend the engine can reach. The TypeScript reader understands the provider's local HTTP credentials. PyIceberg can read local paths on the same host. S3 clients can request standard vended credentials.

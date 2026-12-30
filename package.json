@@ -68,7 +68,10 @@
     "format:check": "prettier --check src test scripts examples package.json",
     "prepack": "npm run build",
     "test:interop": "npm run build && node scripts/interop.mjs",
-    "test:local": "npm run build && node scripts/local-s3.mjs"
+    "test:local": "npm run build && node scripts/local-s3.mjs",
+    "lint": "node scripts/lint.mjs",
+    "lint:folders": "node scripts/lint.mjs --folders",
+    "lint:code": "oxlint . --disable-nested-config --format unix"
   },
   "dependencies": {
     "delta-typescript": ">=0.5.0",
@@ -77,6 +80,7 @@
   "devDependencies": {
     "@types/node": ">=22.15.0",
     "esbuild": ">=0.24.0",
+    "oxlint": ">=1.95.0",
     "playwright-core": ">=1.48.0",
     "prettier": ">=3.0.0",
     "typescript": ">=5.9.0",

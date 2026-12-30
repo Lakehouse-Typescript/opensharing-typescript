@@ -24,7 +24,13 @@ import {
   type Snapshot,
   type TableName,
 } from './protocol.js';
-import { readDelta, readChanges, readerFeatures, type DeltaReadOptions } from './read.js';
+import {
+  readDelta,
+  readChanges,
+  readerFeatures,
+  type ChangeReadOptions,
+  type DeltaReadOptions,
+} from './read.js';
 
 export { SharingError, createProfile, parseProfile } from './protocol.js';
 export type { FileReference } from './transport.js';
@@ -51,7 +57,7 @@ export type {
   TableFormat,
   TableName,
 } from './protocol.js';
-export type { DeltaReadOptions, ChangeRow } from './read.js';
+export type { DeltaReadOptions, ChangeReadOptions, ChangeRow } from './read.js';
 
 export interface ClientOptions {
   fetch?: typeof fetch;
@@ -82,6 +88,26 @@ function readOptions(maxFiles?: number, signal?: AbortSignal): QueryOptions {
     includeEndStreamAction: true,
     ...(signal && { signal }),
   };
+}
+
+function changeColumns(columns?: readonly string[]) {
+  if (columns === undefined) {
+    return;
+  }
+  if (!Array.isArray(columns)) {
+    invalid('Expected a list of change columns');
+  }
+  const names = new Set<string>();
+  for (const name of columns) {
+    if (typeof name !== 'string' || names.has(name)) {
+      invalid('Expected distinct change column names');
+    }
+    names.add(name);
+  }
+  names.delete('_change_type');
+  names.delete('_commit_version');
+  names.delete('_commit_timestamp');
+  return [...names];
 }
 
 export class SharingClient {
@@ -243,9 +269,12 @@ export class SharingClient {
     for await (const row of this.scan(table, options)) rows.push(row);
     return rows;
   }
-  changes(table: TableName, bounds: Omit<Changes, 'pageToken'>, signal?: AbortSignal) {
+  /** Project data columns locally and keep the type, version and timestamp on every change. */
+  changes(table: TableName, bounds: ChangeReadOptions, signal?: AbortSignal) {
     const target = { ...table };
-    const query = { ...bounds, includeHistoricalMetadata: true, includeHistoricalProtocol: true };
+    const { columns, ...range } = bounds;
+    const projection = changeColumns(columns);
+    const query = { ...range, includeHistoricalMetadata: true, includeHistoricalProtocol: true };
     return readChanges(
       (pageToken) =>
         this.queryChanges(
@@ -256,6 +285,7 @@ export class SharingClient {
       this.#fetch,
       query,
       signal,
+      projection,
     );
   }
 }

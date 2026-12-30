@@ -7,6 +7,7 @@ import {
   type SharedTable,
   type Action,
   type ChangeRow,
+  type ChangeReadOptions,
 } from 'opensharing-typescript/client';
 import { connectIceberg } from 'opensharing-typescript/iceberg';
 
@@ -45,7 +46,8 @@ async function read(profile: Profile) {
           .actions,
       );
     await collect(client.scan(table, { maxFiles: 50, limit: 10 }));
-    const changes: ChangeRow[] = await collect(client.changes(table, { startingVersion: 1, maxFiles: 10 }));
+    const options: ChangeReadOptions = { startingVersion: 1, maxFiles: 10, columns: ['id'] as const };
+    const changes: ChangeRow[] = await collect(client.changes(table, options));
     return { actions, changes };
   }
   const catalog = await connectIceberg(profile, shared.share);
