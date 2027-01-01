@@ -211,3 +211,6 @@ export class SharingProvider {
     };
   }
 }
+
+export type RecipientInfo = ReturnType<SharingProvider['listRecipients']>[number];
+export type ShareGrant = ReturnType<SharingProvider['listGrants']>[number];
