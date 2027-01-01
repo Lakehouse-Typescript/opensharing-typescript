@@ -22,7 +22,7 @@ const usage = `Usage: opensharing <command> [--db sharing.sqlite]
   inspect
 
   -h, --help  Show this help
-  --version   Print the package version when used alone
+  --version   Print the installed version when used alone
 
 Recipient commands
   list --profile FILE [SHARE]

@@ -1,6 +1,8 @@
 # Sharing Delta Lake and Iceberg tables
 
-[Quick start](../README.md) · [Share two existing tables](#share-two-existing-tables) · [Read from Node.js or a browser](#read-from-nodejs-or-a-browser) · [Manage access](#manage-access)
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md)
+
+[Share two existing tables](#share-two-existing-tables) · [Read from Node.js or a browser](#read-from-nodejs-or-a-browser) · [Manage access](#manage-access)
 
 ## Share two existing tables
 

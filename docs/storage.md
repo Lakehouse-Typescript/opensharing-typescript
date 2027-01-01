@@ -1,5 +1,9 @@
 # Share local tables and tables in object storage
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md)
+
+[Local tables managed by a catalog](#local-tables-managed-by-a-catalog) · [S3](#s3) · [Read an S3-backed Iceberg table](#read-an-s3-backed-iceberg-table) · [Additional storage providers](#additional-storage-providers)
+
 The provider resolves the current table metadata for each query. Recipients read data directly from object storage using signed Delta GET URLs or temporary Iceberg credentials.
 
 Pass the full Parquet file action to `client.download(file)` to check the downloaded byte count

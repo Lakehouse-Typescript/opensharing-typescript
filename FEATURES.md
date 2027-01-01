@@ -1,5 +1,7 @@
 # Protocol coverage
 
+[Project overview](README.md) · [Quick start](README.md#quick-start) · [CLI](README.md#command-line)
+
 This release shares Delta Lake and Apache Iceberg tables. The provider uses one grant per share and recipient. The recipient selects a table format from discovery and reads through the corresponding protocol.
 
 | Workflow | Provider | TypeScript recipient |

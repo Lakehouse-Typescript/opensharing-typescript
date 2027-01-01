@@ -1,5 +1,7 @@
 # Run a provider
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md)
+
 ## CLI
 
 The packaged binary is `opensharing`. From a checkout, run `npm run build` and use `node dist/cli.js` for the same commands. The default database is `sharing.sqlite` in the working directory. Use `--db PATH` to select a database for each command.
